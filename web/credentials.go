@@ -25,18 +25,20 @@ var (
 // Source: https://stackoverflow.com/a/39591234/4466589
 func basicAuth(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if len(credentials) == 0 {
+		credentialsRWMutex.RLock()
+		if credentials == nil {
+			credentialsRWMutex.RUnlock()
 			handler(w, r)
 			return
 		}
 
 		username, password, ok := r.BasicAuth()
 		if !ok { // No credentials provided
+			credentialsRWMutex.RUnlock()
 			authenticate(w)
 			return
 		}
 
-		credentialsRWMutex.RLock()
 		hashedPassword, ok := credentials[username]
 		credentialsRWMutex.RUnlock()
 		if !ok { // User not found

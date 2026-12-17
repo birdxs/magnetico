@@ -23,29 +23,58 @@ type FileTree struct {
 	Dir  map[string]FileTree
 }
 
-func (ft *FileTree) UnmarshalBencode(bytes []byte) (err error) {
-	var dir map[string]bencode.Bytes
-	err = bencode.Unmarshal(bytes, &dir)
-	if err != nil {
-		return
+// UnmarshalBencodeStream decodes the tree in a single pass over the input, iteratively, so that
+// cost is linear in the input size and independent of nesting depth.
+func (ft *FileTree) UnmarshalBencodeStream(s *bencode.Stream) error {
+	type frame struct {
+		tree FileTree
+		key  string // key of the child currently being parsed
 	}
-	if propBytes, ok := dir[""]; ok {
-		err = bencode.Unmarshal(propBytes, &ft.File)
+
+	if err := s.EnterDict(); err != nil {
+		return err
+	}
+	stack := []frame{{tree: FileTree{Dir: make(map[string]FileTree)}}}
+
+	for {
+		top := &stack[len(stack)-1]
+		key, ok, err := s.NextKey()
 		if err != nil {
-			return
+			return err
 		}
-	}
-	delete(dir, "")
-	ft.Dir = make(map[string]FileTree, len(dir))
-	for key, bytes := range dir {
-		var sub FileTree
-		err = sub.UnmarshalBencode(bytes)
-		if err != nil {
-			return
+
+		if !ok {
+			done := top.tree
+			stack = stack[:len(stack)-1]
+			if len(stack) == 0 {
+				*ft = done
+				return nil
+			}
+			parent := &stack[len(stack)-1]
+			parent.tree.Dir[parent.key] = done
+			continue
 		}
-		ft.Dir[key] = sub
+
+		if key == FileTreePropertiesKey {
+			if err := s.Decode(&top.tree.File); err != nil {
+				return err
+			}
+			continue
+		}
+
+		if err := s.EnterDict(); err != nil {
+			return err
+		}
+		top.key = key
+		stack = append(stack, frame{tree: FileTree{Dir: make(map[string]FileTree)}})
 	}
-	return
+}
+
+var _ bencode.StreamUnmarshaler = (*FileTree)(nil)
+
+// UnmarshalBencode keeps the buffer-based API; the decoder itself prefers UnmarshalBencodeStream.
+func (ft *FileTree) UnmarshalBencode(data []byte) error {
+	return bencode.Unmarshal(data, ft)
 }
 
 var _ bencode.Unmarshaler = (*FileTree)(nil)

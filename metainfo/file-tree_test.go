@@ -1,7 +1,10 @@
 package metainfo
 
 import (
+	"strings"
 	"testing"
+
+	"tgragnato.it/magnetico/v2/bencode"
 )
 
 func TestMarshalBencode(t *testing.T) {
@@ -184,4 +187,37 @@ func equalPaths(a, b []string) bool {
 		}
 	}
 	return true
+}
+
+func TestFileTreeUnmarshalRoundTripAndDeep(t *testing.T) {
+	t.Parallel()
+
+	orig := FileTree{Dir: map[string]FileTree{
+		"a": {Dir: map[string]FileTree{
+			"f": {File: FileTreeFile{Length: 7, PiecesRoot: "root"}},
+		}},
+	}}
+	enc, err := orig.MarshalBencode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got FileTree
+	if err := bencode.Unmarshal(enc, &got); err != nil {
+		t.Fatal(err)
+	}
+	if f := got.Dir["a"].Dir["f"].File; f.Length != 7 || f.PiecesRoot != "root" {
+		t.Fatalf("unexpected file %+v", f)
+	}
+
+	const depth = 200000
+	deep := strings.Repeat("d1:a", depth) + "de" + strings.Repeat("e", depth)
+	if err := bencode.Unmarshal([]byte(deep), new(FileTree)); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, bad := range []string{"", "i1e", "d1:a", "d1:ai1ee", "d1:adeee", "d5:abe"} {
+		if err := bencode.Unmarshal([]byte(bad), new(FileTree)); err == nil {
+			t.Errorf("expected error for %q", bad)
+		}
+	}
 }

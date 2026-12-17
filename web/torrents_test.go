@@ -1,11 +1,11 @@
 package web
 
 import (
-	"bytes"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"tgragnato.it/magnetico/v2/persistence"
 )
@@ -13,14 +13,41 @@ import (
 func TestTorrents(t *testing.T) {
 	t.Parallel()
 
-	var buffer bytes.Buffer
-	if err := torrents().Render(&buffer); err != nil {
+	rec := httptest.NewRecorder()
+	if err := torrents("", time.Now().Unix(), "DISCOVERED_ON", false, nil).Render(rec); err != nil {
 		t.Errorf("torrents render: %v", err)
+	}
+}
+
+func TestTorrentsWithQuery(t *testing.T) {
+	t.Parallel()
+
+	results := []persistence.TorrentMetadata{
+		{ID: 1, InfoHash: make([]byte, 20), Name: "Test Torrent", Size: 1024, DiscoveredOn: 1710000000, NFiles: 1},
+	}
+	rec := httptest.NewRecorder()
+	if err := torrents("hello", time.Now().Unix(), "RELEVANCE", true, results).Render(rec); err != nil {
+		t.Errorf("torrents render: %v", err)
+	}
+	html := rec.Body.String()
+	if !strings.Contains(html, "hello - magnetico") {
+		t.Errorf("title not found in HTML")
+	}
+	if !strings.Contains(html, `/static/scripts/htmx-4.0.0.min.js`) {
+		t.Errorf("htmx 4 script not found in HTML")
+	}
+	if !strings.Contains(html, `name="htmx-config"`) || !strings.Contains(html, `noSwap`) {
+		t.Errorf("htmx 4 response-swap configuration not found in HTML")
+	}
+	if !strings.Contains(html, "Test Torrent") {
+		t.Errorf("torrent name not found in HTML")
 	}
 }
 
 func TestTorrentsHandler(t *testing.T) {
 	t.Parallel()
+
+	initDb()
 
 	req, err := http.NewRequest("GET", "/torrents", nil)
 	if err != nil {
@@ -40,6 +67,61 @@ func TestTorrentsHandler(t *testing.T) {
 
 	if contentType := res.Header.Get("Content-Type"); contentType != ContentTypeHtml {
 		t.Errorf("expected Content-Type text/html; got %v", contentType)
+	}
+}
+
+func TestTorrentsResultsHandler(t *testing.T) {
+	t.Parallel()
+
+	initDb()
+
+	req, err := http.NewRequest("GET", "/torrents/results", nil)
+	if err != nil {
+		t.Fatalf("could not create request: %v", err)
+	}
+
+	rec := httptest.NewRecorder()
+	handler := http.HandlerFunc(torrentsResultsHandler)
+	handler.ServeHTTP(rec, req)
+
+	res := rec.Result()
+	defer res.Body.Close()
+
+	if res.StatusCode != http.StatusOK {
+		t.Errorf("expected status OK; got %v", res.Status)
+	}
+
+	for _, orderBy := range []string{"UPDATED_ON", "N_SEEDERS", "N_LEECHERS"} {
+		req, err := http.NewRequest("GET", "/torrents/results?orderBy="+orderBy, nil)
+		if err != nil {
+			t.Fatalf("could not create request: %v", err)
+		}
+
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("orderBy=%s: expected status %v; got %v", orderBy, http.StatusBadRequest, rec.Code)
+		}
+	}
+}
+
+func TestTorrentsResultsHandlerRejectsIncompleteCursor(t *testing.T) {
+	t.Parallel()
+
+	for _, queryParams := range []string{"lastID=123", "lastOrderedValue=123.45"} {
+		req, err := http.NewRequest("GET", "/torrents/results?"+queryParams, nil)
+		if err != nil {
+			t.Fatalf("could not create request: %v", err)
+		}
+
+		rec := httptest.NewRecorder()
+		torrentsResultsHandler(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("query=%s: expected status %v; got %v", queryParams, http.StatusBadRequest, rec.Code)
+		}
+		if !strings.Contains(rec.Body.String(), "must be supplied altogether") {
+			t.Errorf("query=%s: expected cursor validation error; got %q", queryParams, rec.Body.String())
+		}
 	}
 }
 
@@ -93,6 +175,24 @@ func TestApiTorrents(t *testing.T) {
 			queryParams:    "limit=notanumber",
 			expectedStatus: http.StatusBadRequest,
 			expectedError:  "error while parsing the URL: strconv.ParseUint: parsing \"notanumber\": invalid syntax",
+		},
+		{
+			name:           "unsupported orderBy updated on",
+			queryParams:    "orderBy=UPDATED_ON",
+			expectedStatus: http.StatusBadRequest,
+			expectedError:  "invalid orderBy: ordering criterion",
+		},
+		{
+			name:           "unsupported orderBy seeders",
+			queryParams:    "orderBy=N_SEEDERS",
+			expectedStatus: http.StatusBadRequest,
+			expectedError:  "invalid orderBy: ordering criterion",
+		},
+		{
+			name:           "unsupported orderBy leechers",
+			queryParams:    "orderBy=N_LEECHERS",
+			expectedStatus: http.StatusBadRequest,
+			expectedError:  "invalid orderBy: ordering criterion",
 		},
 	}
 

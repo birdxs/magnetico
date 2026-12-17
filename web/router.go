@@ -3,6 +3,7 @@ package web
 import (
 	"context"
 	"embed"
+	"fmt"
 	"log"
 	"net/http"
 	"time"
@@ -25,11 +26,11 @@ const (
 	ContentType     string          = "Content-Type"
 	ContentTypeJson string          = "application/json; charset=utf-8"
 	ContentTypeHtml string          = "text/html; charset=utf-8"
+	ContentTypeText string          = "text/plain; charset=utf-8"
 	InfohashKey     InfohashKeyType = "infohash"
 )
 
-func StartWeb(address string, timeout uint, cred map[string][]byte, db persistence.Database) {
-	credentials = cred
+func StartWeb(address string, timeout uint, db persistence.Database) {
 	database = db
 	log.Printf("magnetico is ready to serve on %s!\n", address)
 	timeoutDuration := time.Duration(timeout) * time.Second
@@ -70,8 +71,10 @@ func makeRouter() *http.ServeMux {
 
 	router.HandleFunc("GET /robots.txt", middlewares(robotsHandler))
 	router.HandleFunc("GET /feed", middlewares(feedHandler))
+	router.HandleFunc("GET /statistics/partial", middlewares(statisticsPartialHandler))
 	router.HandleFunc("GET /statistics", middlewares(statisticsHandler))
-	router.HandleFunc("GET /torrents/", middlewares(torrentsInfohashHandler))
+	router.HandleFunc("GET /torrents/results", middlewares(torrentsResultsHandler))
+	router.HandleFunc("GET /torrents/{infohash}", middlewares(infohashMiddleware(torrentsInfohashHandler)))
 	router.HandleFunc("GET /torrents", middlewares(torrentsHandler))
 
 	return router
@@ -102,4 +105,19 @@ func infohashMiddleware(next http.HandlerFunc) http.HandlerFunc {
 		ctx = context.WithValue(ctx, InfohashKey, infohashBytes)
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
+}
+
+// bytesToHuman converts bytes to a human readable string (e.g. 1.2 MB)
+func bytesToHuman(bytes uint64) string {
+	if bytes < 1024 {
+		return fmt.Sprintf("%d B", bytes)
+	}
+	sizes := []string{"B", "KiB", "MiB", "GiB", "TiB", "PiB", "EiB", "ZiB", "YiB"}
+	val := float64(bytes)
+	i := 0
+	for val >= 1023.95 && i < len(sizes)-1 {
+		val /= 1024
+		i++
+	}
+	return fmt.Sprintf("%.1f %s", val, sizes[i])
 }
